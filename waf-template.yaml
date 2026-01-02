@@ -1,0 +1,319 @@
+{
+    "AWSTemplateFormatVersion": "2010-09-09",
+    "Description": "AWS WAF Demo - Multi-layer web application security with IP filtering, geoblocking, rate limiting, and managed rules",
+    
+    "Parameters": {
+        "WebAclName": {
+            "Type": "String",
+            "Description": "Name for the Web ACL",
+            "Default": "demo-web-acl"
+        },
+        "WAFScope": {
+            "Type": "String",
+            "Description": "Deployment scope: REGIONAL (ALB, API Gateway) or CLOUDFRONT (global distributions)",
+            "Default": "REGIONAL",
+            "AllowedValues": ["REGIONAL", "CLOUDFRONT"]
+        },
+        "AllowedCountries": {
+            "Type": "CommaDelimitedList",
+            "Description": "Comma-separated country codes (e.g., US,CA,GB)",
+            "Default": "US,CA"
+        },
+        "RateLimitPerIP": {
+            "Type": "Number",
+            "Description": "Max requests per IP per 5-minute window",
+            "Default": 2000,
+            "MinValue": 100,
+            "MaxValue": 20000000
+        },
+        "ResourcePrefix": {
+            "Type": "String",
+            "Description": "Prefix for resource names",
+            "Default": "demo",
+            "AllowedPattern": "^[a-z0-9]+$"
+        }
+    },
+    
+    "Resources": {
+        
+        "BlacklistIPSet": {
+            "Type": "AWS::WAFv2::IPSet",
+            "Properties": {
+                "Addresses": [
+                    "192.0.2.10/32",
+                    "198.51.100.0/24"
+                ],
+                "Description": "IP Blacklist - RFC 5737 documentation addresses",
+                "IPAddressVersion": "IPV4",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-blacklist"},
+                "Scope": {"Ref": "WAFScope"}
+            }
+        },
+        
+        "TrustedIPSet": {
+            "Type": "AWS::WAFv2::IPSet",
+            "Properties": {
+                "Addresses": [
+                    "203.0.113.0/24"
+                ],
+                "Description": "Trusted IP Whitelist - RFC 5737 documentation addresses",
+                "IPAddressVersion": "IPV4",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-trusted"},
+                "Scope": {"Ref": "WAFScope"}
+            }
+        },
+        
+        "RGBlacklist": {
+            "Type": "AWS::WAFv2::RuleGroup",
+            "Properties": {
+                "Capacity": 10,
+                "Description": "Rule Group: IP Blacklist - Blocks traffic from known malicious IP addresses with highest priority",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-rg-blacklist"},
+                "Scope": {"Ref": "WAFScope"},
+                "VisibilityConfig": {
+                    "SampledRequestsEnabled": true,
+                    "CloudWatchMetricsEnabled": true,
+                    "MetricName": {"Fn::Sub": "${ResourcePrefix}-blacklist"}
+                },
+                "Rules": [
+                    {
+                        "Name": "block-malicious-ips",
+                        "Priority": 0,
+                        "Statement": {
+                            "IPSetReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["BlacklistIPSet", "Arn"]}
+                            }
+                        },
+                        "Action": {"Block": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "block-malicious-ips"
+                        }
+                    }
+                ]
+            }
+        },
+        
+        "RGTrusted": {
+            "Type": "AWS::WAFv2::RuleGroup",
+            "Properties": {
+                "Capacity": 10,
+                "Description": "Rule Group: Trusted Networks - Allows traffic from corporate and partner IP ranges, bypassing other restrictions",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-rg-trusted"},
+                "Scope": {"Ref": "WAFScope"},
+                "VisibilityConfig": {
+                    "SampledRequestsEnabled": true,
+                    "CloudWatchMetricsEnabled": true,
+                    "MetricName": {"Fn::Sub": "${ResourcePrefix}-trusted"}
+                },
+                "Rules": [
+                    {
+                        "Name": "allow-trusted-ips",
+                        "Priority": 0,
+                        "Statement": {
+                            "IPSetReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["TrustedIPSet", "Arn"]}
+                            }
+                        },
+                        "Action": {"Allow": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "allow-trusted-ips"
+                        }
+                    }
+                ]
+            }
+        },
+        
+        "RGGeoblocking": {
+            "Type": "AWS::WAFv2::RuleGroup",
+            "Properties": {
+                "Capacity": 10,
+                "Description": "Rule Group: Geographic Filtering - Blocks traffic from countries not in the allowed list, reducing attack surface and ensuring compliance",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-rg-geo"},
+                "Scope": {"Ref": "WAFScope"},
+                "VisibilityConfig": {
+                    "SampledRequestsEnabled": true,
+                    "CloudWatchMetricsEnabled": true,
+                    "MetricName": {"Fn::Sub": "${ResourcePrefix}-geo"}
+                },
+                "Rules": [
+                    {
+                        "Name": "block-non-allowed-countries",
+                        "Priority": 0,
+                        "Statement": {
+                            "NotStatement": {
+                                "Statement": {
+                                    "GeoMatchStatement": {
+                                        "CountryCodes": {"Ref": "AllowedCountries"}
+                                    }
+                                }
+                            }
+                        },
+                        "Action": {"Block": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "block-non-allowed-countries"
+                        }
+                    }
+                ]
+            }
+        },
+        
+        "RGRateLimit": {
+            "Type": "AWS::WAFv2::RuleGroup",
+            "Properties": {
+                "Capacity": 10,
+                "Description": "Rule Group: Rate Limiting - Protects against DDoS and brute force attacks by limiting requests per IP per 5-minute window",
+                "Name": {"Fn::Sub": "${ResourcePrefix}-rg-ratelimit"},
+                "Scope": {"Ref": "WAFScope"},
+                "VisibilityConfig": {
+                    "SampledRequestsEnabled": true,
+                    "CloudWatchMetricsEnabled": true,
+                    "MetricName": {"Fn::Sub": "${ResourcePrefix}-ratelimit"}
+                },
+                "Rules": [
+                    {
+                        "Name": "rate-limit-per-ip",
+                        "Priority": 0,
+                        "Statement": {
+                            "RateBasedStatement": {
+                                "Limit": {"Ref": "RateLimitPerIP"},
+                                "AggregateKeyType": "IP"
+                            }
+                        },
+                        "Action": {"Block": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "rate-limit-per-ip"
+                        }
+                    }
+                ]
+            }
+        },
+        
+        "WebAcl": {
+            "Type": "AWS::WAFv2::WebACL",
+            "Properties": {
+                "Name": {"Ref": "WebAclName"},
+                "Scope": {"Ref": "WAFScope"},
+                "Description": "Demo Web ACL with multi-layer security",
+                "DefaultAction": {"Block": {}},
+                "VisibilityConfig": {
+                    "SampledRequestsEnabled": true,
+                    "CloudWatchMetricsEnabled": true,
+                    "MetricName": {"Ref": "WebAclName"}
+                },
+                "Rules": [
+                    {
+                        "Name": "blacklist",
+                        "Priority": 0,
+                        "Statement": {
+                            "RuleGroupReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["RGBlacklist", "Arn"]}
+                            }
+                        },
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "blacklist"
+                        }
+                    },
+                    {
+                        "Name": "trusted",
+                        "Priority": 1,
+                        "Statement": {
+                            "RuleGroupReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["RGTrusted", "Arn"]}
+                            }
+                        },
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "trusted"
+                        }
+                    },
+                    {
+                        "Name": "geoblocking",
+                        "Priority": 2,
+                        "Statement": {
+                            "RuleGroupReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["RGGeoblocking", "Arn"]}
+                            }
+                        },
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "geoblocking"
+                        }
+                    },
+                    {
+                        "Name": "ratelimit",
+                        "Priority": 3,
+                        "Statement": {
+                            "RuleGroupReferenceStatement": {
+                                "ARN": {"Fn::GetAtt": ["RGRateLimit", "Arn"]}
+                            }
+                        },
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "ratelimit"
+                        }
+                    },
+                    {
+                        "Name": "aws-managed-core-rules",
+                        "Priority": 4,
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "aws-core-rules"
+                        },
+                        "Statement": {
+                            "ManagedRuleGroupStatement": {
+                                "VendorName": "AWS",
+                                "Name": "AWSManagedRulesCommonRuleSet"
+                            }
+                        }
+                    },
+                    {
+                        "Name": "aws-managed-sqli",
+                        "Priority": 5,
+                        "OverrideAction": {"None": {}},
+                        "VisibilityConfig": {
+                            "SampledRequestsEnabled": true,
+                            "CloudWatchMetricsEnabled": true,
+                            "MetricName": "aws-sqli"
+                        },
+                        "Statement": {
+                            "ManagedRuleGroupStatement": {
+                                "VendorName": "AWS",
+                                "Name": "AWSManagedRulesSQLiRuleSet"
+                            }
+                        }
+                    }
+                ]
+            }
+        }
+    },
+    
+    "Outputs": {
+        "WebAclId": {
+            "Description": "Web ACL ID",
+            "Value": {"Fn::GetAtt": ["WebAcl", "Id"]}
+        },
+        "WebAclArn": {
+            "Description": "Web ACL ARN",
+            "Value": {"Fn::GetAtt": ["WebAcl", "Arn"]}
+        }
+    }
+}
