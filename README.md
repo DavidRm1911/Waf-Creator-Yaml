@@ -1,4 +1,8 @@
-# AWS WAF CloudFormation Demo
+# AWS WAF CloudFormation Template
+
+![CloudFormation](https://img.shields.io/badge/CloudFormation-FF4F00?style=flat&logo=amazonaws&logoColor=white)
+![WAF](https://img.shields.io/badge/AWS_WAF-DD344C?style=flat&logo=amazonaws&logoColor=white)
+![Security](https://img.shields.io/badge/OWASP_Top_10-000000?style=flat&logo=owasp&logoColor=white)
 
 ## What It Does
 
